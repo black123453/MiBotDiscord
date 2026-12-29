@@ -192,13 +192,14 @@ client.on("messageCreate", async message => {
     return message.reply("❌ Debes mencionar a un usuario.");
   }
 
-  if (target && (
-    target.id === message.author.id ||
-    target.id === client.user.id ||
-    target.roles.highest.position >= member.roles.highest.position
-  )) {
-    return message.reply("❌ No puedes sancionar a ese usuario.");
-  }
+ if (target && (
+  target.id === message.author.id ||
+  target.id === client.user.id ||
+  (command !== "warn" &&
+  target.roles.highest.position >= member.roles.highest.position)
+)) {
+  return message.reply("❌ No puedes sancionar a ese usuario.");
+}
 
   if (command === "warn") {
     const list = warnings.get(target.id) || [];
