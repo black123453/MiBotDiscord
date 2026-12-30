@@ -719,5 +719,127 @@ client.on('messageCreate', async message => {
         'Las señales son positivas.'
       ];
 
-      return r
+           return replyEmbed(
+        message,
+        '🎱 BOLA MÁGICA',
+        `**Pregunta:** ${args.join(' ')}\n\n**Respuesta:** ${answers[Math.floor(Math.random() * answers.length)]}`
+      );
+    }
+
+    // DADO
+    if (command === 'dado') {
+      const number = Math.floor(Math.random() * 6) + 1;
+
+      return replyEmbed(
+        message,
+        '🎲 LANZAMIENTO',
+        `${message.author} obtuvo **${number}**.`
+      );
+    }
+
+    // MONEDA
+    if (command === 'coinflip') {
+      const result = Math.random() < 0.5 ? 'Cara' : 'Cruz';
+
+      return replyEmbed(
+        message,
+        '🪙 MONEDA',
+        `${message.author} obtuvo **${result}**.`
+      );
+    }
+
+    // SORTEO
+    if (command === 'sorteo') {
+      if (!message.member.permissions.has(PermissionsBitField.Flags.ManageGuild)) {
+        return fail(message, 'Necesitas **Gestionar servidor**.');
+      }
+
+      if (args[0]?.toLowerCase() !== 'personalizado') {
+        return fail(message, 'Uso: `-sorteo personalizado 10m 1 Nitro`');
+      }
+
+      const time = parseDuration(args[1], false);
+      const winnersCount = Number(args[2]);
+      const prize = args.slice(3).join(' ').trim();
+
+      if (
+        !time ||
+        time > 7 * 86400000 ||
+        !Number.isInteger(winnersCount) ||
+        winnersCount < 1 ||
+        winnersCount > 20 ||
+        !prize
+      ) {
+        return fail(message, 'Revisa la duración, los ganadores y el premio.');
+      }
+
+      const endAt = Date.now() + time;
+
+      const post = await message.channel.send({
+        embeds: [
+          makeEmbed(
+            '🎉 ¡SORTEO ACTIVO!',
+            `**Premio:** ${prize}\n` +
+            `**Ganadores:** ${winnersCount}\n` +
+            `**Finaliza:** <t:${Math.floor(endAt / 1000)}:R>\n\n` +
+            'Reacciona con 🎉 para participar.',
+            0xEB459E
+          )
+        ]
+      });
+
+      await post.react('🎉');
+
+      setTimeout(async () => {
+        try {
+          const giveaway = await message.channel.messages.fetch(post.id);
+          const reaction = giveaway.reactions.cache.get('🎉');
+          const users = reaction ? await reaction.users.fetch() : new Map();
+
+          const participants = [...users.values()].filter(user => !user.bot);
+          const winners = [];
+
+          while (participants.length && winners.length < winnersCount) {
+            const index = Math.floor(Math.random() * participants.length);
+            winners.push(participants.splice(index, 1)[0]);
+          }
+
+          const result = winners.length
+            ? `**Premio:** ${prize}\n**Ganador(es):** ${winners.map(user => `<@${user.id}>`).join(', ')}`
+            : `El sorteo de **${prize}** terminó sin participantes.`;
+
+          await message.channel.send({
+            embeds: [
+              makeEmbed('🏁 SORTEO FINALIZADO', result, 0xEB459E)
+            ]
+          });
+        } catch (error) {
+          console.error('Error finalizando sorteo:', error);
+        }
+      }, time);
+
+      return;
+    }
+
+  } catch (error) {
+    console.error(`Error en el comando -${command}:`, error);
+
+    return fail(
+      message,
+      'Ocurrió un error. Revisa los permisos y la jerarquía de roles.'
+    );
+  }
+});
+
+client.on('error', console.error);
+
+process.on('unhandledRejection', error => {
+  console.error('Promesa rechazada:', error);
+});
+
+if (!process.env.DISCORD_TOKEN) {
+  console.error('Falta configurar DISCORD_TOKEN en FadeHost.');
+} else {
+  client.login(process.env.DISCORD_TOKEN);
+}
   
