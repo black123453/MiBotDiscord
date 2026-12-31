@@ -1,6 +1,6 @@
 // ==========================================
 // BIUTER JR 1.5
-// PARTE 1/3 - CONFIGURACIÓN Y SISTEMAS BASE
+// PARTE 1/6 - CONFIGURACIÓN Y MODERACIÓN
 // ==========================================
 
 const {
@@ -20,28 +20,13 @@ const {
 const fs = require('node:fs');
 const path = require('node:path');
 
-// ==========================================
-// CONFIGURACIÓN
-// ==========================================
-
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
 const PREFIX = '-';
 
-const COLOR = 0x5865F2;
-const SUCCESS = 0x57F287;
-const WARNING = 0xFEE75C;
-const DANGER = 0xED4245;
-
-const DATA_DIR = path.join(__dirname, 'data');
-
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+if (!TOKEN) {
+  throw new Error('Falta configurar DISCORD_TOKEN.');
 }
-
-// ==========================================
-// CLIENTE DISCORD
-// ==========================================
 
 const client = new Client({
   intents: [
@@ -54,102 +39,126 @@ const client = new Client({
 });
 
 // ==========================================
-// ARCHIVOS Y DATOS
+// ARCHIVOS
 // ==========================================
 
-const warningsPath = path.join(DATA_DIR, 'warnings.json');
-const interactionsPath = path.join(DATA_DIR, 'interactions.json');
+const dataFolder = path.join(__dirname, 'data');
 
-function loadJSON(file, fallback = {}) {
+if (!fs.existsSync(dataFolder)) {
+  fs.mkdirSync(dataFolder, { recursive: true });
+}
+
+const warningsFile = path.join(dataFolder, 'warnings.json');
+
+function loadWarnings() {
   try {
-    if (!fs.existsSync(file)) {
-      fs.writeFileSync(file, JSON.stringify(fallback, null, 2));
-      return fallback;
+    if (!fs.existsSync(warningsFile)) {
+      fs.writeFileSync(warningsFile, '{}');
     }
 
-    return JSON.parse(fs.readFileSync(file, 'utf8'));
+    return JSON.parse(fs.readFileSync(warningsFile, 'utf8'));
   } catch (error) {
-    console.error(`Error leyendo ${file}:`, error);
-    return fallback;
+    console.error('Error cargando advertencias:', error);
+    return {};
   }
 }
 
-function saveJSON(file, data) {
-  try {
-    fs.writeFileSync(file, JSON.stringify(data, null, 2));
-  } catch (error) {
-    console.error(`Error guardando ${file}:`, error);
-  }
+let warnings = loadWarnings();
+
+function saveWarnings() {
+  fs.writeFileSync(
+    warningsFile,
+    JSON.stringify(warnings, null, 2)
+  );
 }
-
-const warnings = loadJSON(warningsPath);
-const interactionStats = loadJSON(interactionsPath);
-
-// Solicitudes pendientes
-const pendingRequests = new Map();
-
-// Evita solicitudes repetidas
-const REQUEST_TIMEOUT = 120000;
 
 // ==========================================
 // EMBEDS
 // ==========================================
 
-function makeEmbed(title, description, color = COLOR) {
+function createEmbed(title, description, color = 0x5865F2) {
   return new EmbedBuilder()
     .setColor(color)
     .setTitle(title)
     .setDescription(description)
-    .setFooter({ text: 'Biuter JR • Versión 1.5' })
     .setTimestamp();
 }
 
-async function respond(source, embed) {
-  if (source.isChatInputCommand?.()) {
-    if (source.replied || source.deferred) {
-      return source.followUp({ embeds: [embed] });
-    }
+async function errorMessage(message, description) {
+  return message.reply({
+    embeds: [
+      createEmbed('❌ Error', description, 0xED4245)
+    ]
+  });
+}
 
-    return source.reply({ embeds: [embed] });
+async function successMessage(message, description) {
+  return message.reply({
+    embeds: [
+      createEmbed('✅ Correcto', description, 0x57F287)
+    ]
+  });
+}
+
+// ==========================================
+// COMPROBAR PERMISOS
+// ==========================================
+
+async function checkModeration(message, permission) {
+  if (!message.guild) return false;
+
+  if (!message.member.permissions.has(permission)) {
+    await errorMessage(message, 'No tienes permiso para realizar esta acción.');
+    return false;
   }
 
-  return source.reply({ embeds: [embed] });
+  const botMember = message.guild.members.me;
+
+  if (!botMember.permissions.has(permission)) {
+    await errorMessage(message, 'No tengo los permisos necesarios.');
+    return false;
+  }
+
+  return true;
 }
 
-async function fail(source, description) {
-  const embed = makeEmbed(
-    '⚠️ No se pudo completar',
-    description,
-    DANGER
-  );
+function canModerateTarget(message, target) {
+  if (!target) return false;
 
-  return respond(source, embed);
-}
+  if (target.id === message.author.id) return false;
 
-async function success(source, title, description) {
-  return respond(
-    source,
-    makeEmbed(title, description, SUCCESS)
-  );
+  if (target.id === message.guild.ownerId) return false;
+
+  const botMember = message.guild.members.me;
+
+  if (
+    target.roles.highest.position >=
+    botMember.roles.highest.position
+  ) return false;
+
+  if (
+    message.author.id !== message.guild.ownerId &&
+    target.roles.highest.position >=
+    message.member.roles.highest.position
+  ) return false;
+
+  return true;
 }
 
 // ==========================================
-// UTILIDADES
+// ARGUMENTOS
 // ==========================================
 
-function randomNumber(min, max) {
-  return Math.floor(Math.random() * (max - min + 1)) + min;
+function getReason(args, start = 1) {
+  return args.slice(start).join(' ') || 'Sin razón especificada';
 }
 
-function getReason(args, startAt = 0) {
-  return args.slice(startAt).join(' ').trim() ||
-    'Sin razón especificada';
-}
-
-function getDuration(value) {
-  const match = String(value || '').match(/^(\d+)(s|m|h|d)$/i);
+function getDuration(input) {
+  const match = input?.match(/^(\d+)(s|m|h|d)$/i);
 
   if (!match) return null;
+
+  const amount = Number(match[1]);
 
   const units = {
     s: 1000,
@@ -158,29 +167,767 @@ function getDuration(value) {
     d: 86400000
   };
 
-  const amount = Number(match[1]);
+  const duration = amount * units[match[2].toLowerCase()];
 
-  if (!Number.isSafeInteger(amount) || amount < 1) {
+  if (duration < 1000 || duration > 28 * 86400000) {
     return null;
   }
 
-  return amount * units[match[2].toLowerCase()];
-}
-
-function getMember(message) {
-  return message.mentions.members.first() || null;
+  return duration;
 }
 
 // ==========================================
-// SISTEMA DE ESTADÍSTICAS
+// WARN
 // ==========================================
+
+async function commandWarn(message, args) {
+  if (!await checkModeration(
+    message,
+    PermissionsBitField.Flags.ModerateMembers
+  )) return;
+
+  const target = message.mentions.members.first();
+
+  if (!target || !canModerateTarget(message, target)) {
+    return errorMessage(message, 'No puedes moderar a ese usuario.');
+  }
+
+  const reason = getReason(args, 1);
+  const guildId = message.guild.id;
+
+  warnings[guildId] ??= {};
+  warnings[guildId][target.id] ??= [];
+
+  warnings[guildId][target.id].push({
+    reason,
+    moderator: message.author.id,
+    date: new Date().toISOString()
+  });
+
+  saveWarnings();
+
+  await successMessage(
+    message,
+    `Se ha advertido a ${target.user.tag}.\n**Razón:** ${reason}`
+  );
+
+  await target.send({
+    embeds: [
+      createEmbed(
+        '⚠️ Advertencia',
+        `Has recibido una advertencia en **${message.guild.name}**.\n**Razón:** ${reason}`,
+        0xFEE75C
+      )
+    ]
+  }).catch(() => {});
+}
+
+// ==========================================
+// WARNINGS
+// ==========================================
+
+async function commandWarnings(message, args) {
+  if (!await checkModeration(
+    message,
+    PermissionsBitField.Flags.ModerateMembers
+  )) return;
+
+  const target = message.mentions.members.first();
+
+  if (!target) {
+    return errorMessage(message, 'Menciona a un usuario.');
+  }
+
+  const list =
+    warnings[message.guild.id]?.[target.id] || [];
+
+  const description = list.length
+    ? list.map((w, i) =>
+        `**${i + 1}.** ${w.reason}\nModerador: <@${w.moderator}>`
+      ).join('\n\n')
+    : 'Este usuario no tiene advertencias.';
+
+  return message.reply({
+    embeds: [
+      createEmbed(
+        `Advertencias de ${target.user.tag}`,
+        description
+      )
+    ]
+  });
+}
+
+// ==========================================
+// CLEARWARNINGS
+// ==========================================
+
+async function commandClearWarnings(message, args) {
+  if (!await checkModeration(
+    message,
+    PermissionsBitField.Flags.ModerateMembers
+  )) return;
+
+  const target = message.mentions.members.first();
+
+  if (!target) {
+    return errorMessage(message, 'Menciona a un usuario.');
+  }
+
+  if (warnings[message.guild.id]) {
+    delete warnings[message.guild.id][target.id];
+  }
+
+  saveWarnings();
+
+  return successMessage(
+    message,
+    `Se eliminaron las advertencias de ${target.user.tag}.`
+  );
+}
+
+// ==========================================
+// KICK
+// ==========================================
+
+async function commandKick(message, args) {
+  if (!await checkModeration(
+    message,
+    PermissionsBitField.Flags.KickMembers
+  )) return;
+
+  const target = message.mentions.members.first();
+
+  if (!target || !canModerateTarget(message, target)) {
+    return errorMessage(message, 'No puedes expulsar a ese usuario.');
+  }
+
+  const reason = getReason(args, 1);
+
+  try {
+    await target.kick(reason);
+
+    return successMessage(
+      message,
+      `**${target.user.tag}** fue expulsado.\n**Razón:** ${reason}`
+    );
+  } catch (error) {
+    console.error(error);
+    return errorMessage(message, 'No pude expulsar a ese usuario.');
+  }
+}
+
+// ==========================================
+// BAN
+// ==========================================
+
+async function commandBan(message, args) {
+  if (!await checkModeration(
+    message,
+    PermissionsBitField.Flags.BanMembers
+  )) return;
+
+  const target = message.mentions.members.first();
+
+  if (!target || !canModerateTarget(message, target)) {
+    return errorMessage(message, 'No puedes banear a ese usuario.');
+  }
+
+  const reason = getReason(args, 1);
+
+  try {
+    await target.ban({ reason });
+
+    return successMessage(
+      message,
+      `**${target.user.tag}** fue baneado.\n**Razón:** ${reason}`
+    );
+  } catch (error) {
+    console.error(error);
+    return errorMessage(message, 'No pude banear a ese usuario.');
+  }
+}
+
+// ==========================================
+// TIMEOUT
+// ==========================================
+
+async function commandTimeout(message, args) {
+  if (!await checkModeration(
+    message,
+    PermissionsBitField.Flags.ModerateMembers
+  )) return;
+
+  const target = message.mentions.members.first();
+
+  if (!target || !canModerateTarget(message, target)) {
+    return errorMessage(message, 'No puedes aplicar timeout a ese usuario.');
+  }
+
+  const duration = getDuration(args[2]);
+
+  if (!duration) {
+    return errorMessage(
+      message,
+      'Uso correcto: -timeout @usuario 10m razón'
+    );
+  }
+
+  const reason = getReason(args, 3);
+
+  try {
+    await target.timeout(duration, reason);
+
+    return successMessage(
+      message,
+      `Timeout aplicado a **${target.user.tag}**.\nDuración: ${args[2]}\nRazón: ${reason}`
+    );
+  } catch (error) {
+    console.error(error);
+    return errorMessage(message, 'No pude aplicar el timeout.');
+  }
+}
+
+// ==========================================
+// UNTIMEOUT
+// ==========================================
+
+async function commandUntimeout(message, args) {
+  if (!await checkModeration(
+    message,
+    PermissionsBitField.Flags.ModerateMembers
+  )) return;
+
+  const target = message.mentions.members.first();
+
+  if (!target || !canModerateTarget(message, target)) {
+    return errorMessage(message, 'No puedes quitar el timeout a ese usuario.');
+  }
+
+  try {
+    await target.timeout(null);
+
+    return successMessage(
+      message,
+      `Se quitó el timeout de **${target.user.tag}**.`
+    );
+  } catch (error) {
+    console.error(error);
+    return errorMessage(message, 'No pude quitar el timeout.');
+  }
+}
+
+// ==========================================
+// UNBAN
+// ==========================================
+
+async function commandUnban(message, args) {
+  if (!await checkModeration(
+    message,
+    PermissionsBitField.Flags.BanMembers
+  )) return;
+
+  const userId = args[1];
+
+  if (!userId || !/^\d{17,20}$/.test(userId)) {
+    return errorMessage(
+      message,
+      'Uso correcto: -unban ID razón'
+    );
+  }
+
+  try {
+    await message.guild.members.unban(
+      userId,
+      getReason(args, 2)
+    );
+
+    return successMessage(
+      message,
+      `Se retiró el ban del usuario con ID **${userId}**.`
+    );
+  } catch (error) {
+    console.error(error);
+    return errorMessage(message, 'No pude quitar el ban. Verifica el ID.');
+  }
+}
+// ==========================================
+// GESTIÓN DE ROLES
+// ==========================================
+
+async function commandRoleAdd(message, args) {
+  if (!await checkModeration(
+    message,
+    PermissionsBitField.Flags.ManageRoles
+  )) return;
+
+  const target = message.mentions.members.first();
+  const role = message.mentions.roles.first();
+
+  if (!target || !role) {
+    return errorMessage(
+      message,
+      'Uso: -roleadd @usuario @rol'
+    );
+  }
+
+  if (
+    role.position >= message.guild.members.me.roles.highest.position ||
+    role.position >= message.member.roles.highest.position
+  ) {
+    return errorMessage(
+      message,
+      'No puedes gestionar ese rol por su posición.'
+    );
+  }
+
+  try {
+    await target.roles.add(role);
+
+    return successMessage(
+      message,
+      `Se añadió ${role} a ${target}.`
+    );
+  } catch (error) {
+    console.error(error);
+    return errorMessage(message, 'No pude añadir el rol.');
+  }
+}
+
+async function commandRoleRemove(message, args) {
+  if (!await checkModeration(
+    message,
+    PermissionsBitField.Flags.ManageRoles
+  )) return;
+
+  const target = message.mentions.members.first();
+  const role = message.mentions.roles.first();
+
+  if (!target || !role) {
+    return errorMessage(
+      message,
+      'Uso: -roleremove @usuario @rol'
+    );
+  }
+
+  if (
+    role.position >= message.guild.members.me.roles.highest.position ||
+    role.position >= message.member.roles.highest.position
+  ) {
+    return errorMessage(
+      message,
+      'No puedes gestionar ese rol por su posición.'
+    );
+  }
+
+  try {
+    await target.roles.remove(role);
+
+    return successMessage(
+      message,
+      `Se quitó ${role} de ${target}.`
+    );
+  } catch (error) {
+    console.error(error);
+    return errorMessage(message, 'No pude quitar el rol.');
+  }
+}
+
+// ==========================================
+// LIMPIAR MENSAJES
+// ==========================================
+
+async function commandClear(message, args) {
+  if (!await checkModeration(
+    message,
+    PermissionsBitField.Flags.ManageMessages
+  )) return;
+
+  const amount = Number(args[1]);
+
+  if (!Number.isInteger(amount) || amount < 1 || amount > 100) {
+    return errorMessage(
+      message,
+      'Uso: -clear 1-100'
+    );
+  }
+
+  try {
+    const deleted = await message.channel.bulkDelete(
+      amount,
+      true
+    );
+
+    const reply = await message.channel.send({
+      embeds: [
+        createEmbed(
+          '🧹 Mensajes eliminados',
+          `Se eliminaron **${deleted.size}** mensajes.`
+        )
+      ]
+    });
+
+    setTimeout(() => {
+      reply.delete().catch(() => {});
+    }, 5000);
+  } catch (error) {
+    console.error(error);
+    return errorMessage(
+      message,
+      'No pude eliminar los mensajes.'
+    );
+  }
+}
+
+// ==========================================
+// BLOQUEAR CANAL
+// ==========================================
+
+async function commandLock(message) {
+  if (!await checkModeration(
+    message,
+    PermissionsBitField.Flags.ManageChannels
+  )) return;
+
+  try {
+    await message.channel.permissionOverwrites.edit(
+      message.guild.roles.everyone,
+      { SendMessages: false }
+    );
+
+    return successMessage(
+      message,
+      'Este canal ha sido bloqueado.'
+    );
+  } catch (error) {
+    console.error(error);
+    return errorMessage(message, 'No pude bloquear el canal.');
+  }
+}
+
+// ==========================================
+// DESBLOQUEAR CANAL
+// ==========================================
+
+async function commandUnlock(message) {
+  if (!await checkModeration(
+    message,
+    PermissionsBitField.Flags.ManageChannels
+  )) return;
+
+  try {
+    await message.channel.permissionOverwrites.edit(
+      message.guild.roles.everyone,
+      { SendMessages: null }
+    );
+
+    return successMessage(
+      message,
+      'Este canal ha sido desbloqueado.'
+    );
+  } catch (error) {
+    console.error(error);
+    return errorMessage(message, 'No pude desbloquear el canal.');
+  }
+}
+
+// ==========================================
+// SLOWMODE
+// ==========================================
+
+async function commandSlowmode(message, args) {
+  if (!await checkModeration(
+    message,
+    PermissionsBitField.Flags.ManageChannels
+  )) return;
+
+  const seconds = Number(args[1]);
+
+  if (
+    !Number.isInteger(seconds) ||
+    seconds < 0 ||
+    seconds > 21600
+  ) {
+    return errorMessage(
+      message,
+      'Uso: -slowmode 0-21600'
+    );
+  }
+
+  try {
+    await message.channel.setRateLimitPerUser(seconds);
+
+    return successMessage(
+      message,
+      `Slowmode configurado en **${seconds} segundos**.`
+    );
+  } catch (error) {
+    console.error(error);
+    return errorMessage(message, 'No pude configurar el slowmode.');
+  }
+}
+
+// ==========================================
+// INFORMACIÓN DE USUARIO
+// ==========================================
+
+async function commandUserInfo(message) {
+  const target =
+    message.mentions.members.first() ||
+    message.member;
+
+  const embed = createEmbed(
+    '👤 Información del usuario',
+    `**Usuario:** ${target.user.tag}\n` +
+    `**ID:** ${target.id}\n` +
+    `**Cuenta creada:** <t:${Math.floor(target.user.createdTimestamp / 1000)}:F>\n` +
+    `**Entró al servidor:** <t:${Math.floor(target.joinedTimestamp / 1000)}:F>\n` +
+    `**Apodo:** ${target.nickname || 'Ninguno'}`
+  );
+
+  embed.setThumbnail(target.user.displayAvatarURL());
+
+  return message.reply({ embeds: [embed] });
+}
+
+// ==========================================
+// INFORMACIÓN DEL SERVIDOR
+// ==========================================
+
+async function commandServerInfo(message) {
+  const guild = message.guild;
+
+  const embed = createEmbed(
+    '🏠 Información del servidor',
+    `**Nombre:** ${guild.name}\n` +
+    `**ID:** ${guild.id}\n` +
+    `**Miembros:** ${guild.memberCount}\n` +
+    `**Canales:** ${guild.channels.cache.size}\n` +
+    `**Roles:** ${guild.roles.cache.size}\n` +
+    `**Creado:** <t:${Math.floor(guild.createdTimestamp / 1000)}:F>`
+  );
+
+  if (guild.iconURL()) {
+    embed.setThumbnail(guild.iconURL());
+  }
+
+  return message.reply({ embeds: [embed] });
+}
+
+// ==========================================
+// AVATAR
+// ==========================================
+
+async function commandAvatar(message) {
+  const target =
+    message.mentions.users.first() ||
+    message.author;
+
+  const avatar = target.displayAvatarURL({
+    size: 1024
+  });
+
+  const embed = createEmbed(
+    '🖼️ Avatar',
+    `Avatar de ${target}`
+  );
+
+  embed.setImage(avatar);
+
+  return message.reply({ embeds: [embed] });
+}
+
+// ==========================================
+// PING
+// ==========================================
+
+async function commandPing(message) {
+  const sent = await message.reply('Calculando ping...');
+
+  const latency =
+    sent.createdTimestamp - message.createdTimestamp;
+
+  return sent.edit(
+    `🏓 Pong!\nLatencia: **${latency}ms**\nAPI: **${Math.round(client.ws.ping)}ms**`
+  );
+}
+
+// ==========================================
+// 8BALL
+// ==========================================
+
+async function command8ball(message, args) {
+  if (!args.length) {
+    return errorMessage(
+      message,
+      'Haz una pregunta. Ejemplo: -8ball ¿Ganaremos?'
+    );
+  }
+
+  const answers = [
+    'Sí, definitivamente.',
+    'Es muy probable.',
+    'Todo apunta a que sí.',
+    'Puede ser.',
+    'No estoy seguro.',
+    'Mejor pregunta después.',
+    'No parece probable.',
+    'Definitivamente no.'
+  ];
+
+  const answer = answers[
+    Math.floor(Math.random() * answers.length)
+  ];
+
+  return message.reply({
+    embeds: [
+      createEmbed(
+        '🎱 Bola mágica',
+        `**Pregunta:** ${args.join(' ')}\n**Respuesta:** ${answer}`
+      )
+    ]
+  });
+}
+
+// ==========================================
+// DADO
+// ==========================================
+
+async function commandDice(message, args) {
+  const sides = Number(args[1] || 6);
+
+  if (
+    !Number.isInteger(sides) ||
+    sides < 2 ||
+    sides > 100
+  ) {
+    return errorMessage(
+      message,
+      'Uso: -dice 2-100'
+    );
+  }
+
+  const result = Math.floor(Math.random() * sides) + 1;
+
+  return message.reply(
+    `🎲 Salió **${result}** de ${sides}.`
+  );
+}
+
+// ==========================================
+// MONEDA
+// ==========================================
+
+async function commandCoin(message) {
+  const result = Math.random() < 0.5
+    ? 'Cara'
+    : 'Cruz';
+
+  return message.reply(`🪙 Salió **${result}**.`);
+}
+
+// ==========================================
+// CHISTE
+// ==========================================
+
+async function commandJoke(message) {
+  const jokes = [
+    '¿Qué hace una abeja en el gimnasio? ¡Zum-ba!',
+    '¿Qué le dice un techo a otro? Techo de menos.',
+    '¿Cuál es el colmo de un jardinero? Que siempre lo dejen plantado.',
+    '¿Qué hace una computadora en el mar? Navega por internet.',
+    '¿Qué le dijo un cero a un ocho? Bonito cinturón.'
+  ];
+
+  return message.reply(
+    jokes[Math.floor(Math.random() * jokes.length)]
+  );
+}
+
+// ==========================================
+// SAY
+// ==========================================
+
+async function commandSay(message, args) {
+  if (!args.length) {
+    return errorMessage(
+      message,
+      'Escribe algo para que el bot lo diga.'
+    );
+  }
+
+  await message.delete().catch(() => {});
+
+  return message.channel.send({
+    content: args.join(' ').slice(0, 2000),
+    allowedMentions: { parse: [] }
+  });
+}
+// ==========================================
+// BIUTER JR 1.5
+// PARTE 3/6 - SISTEMA DE INTERACCIONES
+// ==========================================
+
+const interactionTypes = {
+  kiss: {
+    name: 'Beso',
+    emoji: '💋',
+    color: 0xFF69B4
+  },
+  abrazo: {
+    name: 'Abrazo',
+    emoji: '🤗',
+    color: 0xFEE75C
+  },
+  slap: {
+    name: 'Bofetada',
+    emoji: '🖐️',
+    color: 0xED4245
+  },
+  highfive: {
+    name: 'Choca esos cinco',
+    emoji: '🙌',
+    color: 0x57F287
+  },
+  pat: {
+    name: 'Caricia en la cabeza',
+    emoji: '✨',
+    color: 0x5865F2
+  }
+};
+
+const pendingRequests = new Map();
+const interactionStats = loadJSON(
+  path.join(dataFolder, 'interaction-stats.json')
+);
+
+const interactionStatsFile =
+  path.join(dataFolder, 'interaction-stats.json');
+
+const interactionTimeout = 120000;
+
+function saveInteractionStats() {
+  saveJSON(interactionStatsFile, interactionStats);
+}
+
+function saveJSON(file, data) {
+  fs.writeFileSync(
+    file,
+    JSON.stringify(data, null, 2)
+  );
+}
+
+function createRequestId() {
+  return `${Date.now()}_${Math.random()
+    .toString(36)
+    .slice(2, 10)}`;
+}
 
 function getInteractionKey(guildId, type, user1, user2) {
   return [
     guildId,
     type,
     ...[user1, user2].sort()
-  ].join(':');
+  ].join('_');
 }
 
 function addInteraction(guildId, type, user1, user2) {
@@ -194,7 +941,7 @@ function addInteraction(guildId, type, user1, user2) {
   interactionStats[key] =
     (interactionStats[key] || 0) + 1;
 
-  saveJSON(interactionsPath, interactionStats);
+  saveInteractionStats();
 
   return interactionStats[key];
 }
@@ -211,195 +958,114 @@ function getInteractionCount(guildId, type, user1, user2) {
 }
 
 // ==========================================
-// TIPOS DE INTERACCIÓN
-// ==========================================
-
-const interactionTypes = {
-  kiss: {
-    name: 'Beso',
-    emoji: '💗',
-    description: 'solicita un beso'
-  },
-
-  abrazo: {
-    name: 'Abrazo',
-    emoji: '🫂',
-    description: 'solicita un abrazo'
-  },
-
-  slap: {
-    name: 'Broma',
-    emoji: '👋',
-    description: 'solicita una interacción de broma'
-  },
-
-  highfive: {
-    name: 'Choca esos cinco',
-    emoji: '🙌',
-    description: 'solicita chocar los cinco'
-  },
-
-  pat: {
-    name: 'Palmadita amistosa',
-    emoji: '🐾',
-    description: 'solicita una palmada amistosa'
-  }
-};
-
-// ==========================================
-// SISTEMA DE SOLICITUDES
-// ==========================================
-
-function createRequestId() {
-  return `interaction_${Date.now()}_${randomNumber(1000, 9999)}`;
-}
-
-function createRequestButtons(requestId) {
-  return new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`accept_${requestId}`)
-      .setLabel('Aceptar')
-      .setEmoji('✅')
-      .setStyle(ButtonStyle.Success),
-
-    new ButtonBuilder()
-      .setCustomId(`reject_${requestId}`)
-      .setLabel('Rechazar')
-      .setEmoji('❌')
-      .setStyle(ButtonStyle.Danger)
-  );
-}
-
-// ==========================================
-// COMPROBACIONES DE SEGURIDAD
-// ==========================================
-
-function validateInteraction(author, target, type) {
-  if (!target) {
-    return 'Debes mencionar a un usuario.';
-  }
-
-  if (target.id === author.id) {
-    return 'No puedes enviarte una solicitud a ti mismo.';
-  }
-
-  if (target.bot) {
-    return 'No puedes enviar solicitudes a otros bots.';
-  }
-
-  if (!interactionTypes[type]) {
-    return 'Esta interacción no existe.';
-  }
-
-  return null;
-}
-
-// ==========================================
-// FIN DE LA PARTE 1
-// ==========================================
-  // ==========================================
-// BIUTER JR 1.5
-// PARTE 2/3 - SOLICITUDES Y BOTONES
-// ==========================================
-
-// ==========================================
-// ENVIAR SOLICITUD
+// SOLICITAR INTERACCIÓN
 // ==========================================
 
 async function sendInteractionRequest(source, type, target) {
-  const author = source.user || source.author;
-
-  const error = validateInteraction(author, target, type);
-
-  if (error) {
-    return source.reply({
-      content: `❌ ${error}`,
-      ephemeral: source.isChatInputCommand?.() || false
-    });
-  }
-
-  // Evitar solicitudes repetidas
-  for (const request of pendingRequests.values()) {
-    if (
-      request.authorId === author.id &&
-      request.targetId === target.id &&
-      request.type === type
-    ) {
-      return source.reply({
-        content: '⚠️ Ya tienes una solicitud igual pendiente.',
-        ephemeral: source.isChatInputCommand?.() || false
-      });
-    }
-  }
-
   const info = interactionTypes[type];
+
+  if (!info) return;
+
+  if (!target) {
+    const reply = {
+      content: '❌ Debes mencionar a alguien.',
+      ephemeral: true
+    };
+
+    if (source.reply) {
+      return source.reply(reply);
+    }
+
+    return;
+  }
+
+  if (target.id === source.user?.id ||
+      target.id === source.author?.id) {
+    const reply = {
+      content: '❌ No puedes enviarte una interacción a ti mismo.',
+      ephemeral: true
+    };
+
+    if (source.reply) {
+      return source.reply(reply);
+    }
+
+    return;
+  }
+
+  const guild = source.guild;
+  const channel = source.channel;
+  const sender = source.user || source.author;
+
+  if (!guild || !channel || !sender) return;
+
   const requestId = createRequestId();
 
-  const embed = makeEmbed(
-    `${info.emoji} Nueva solicitud de ${info.name}`,
-    `**${author}** ${info.description} a **${target}**.\n\n` +
-    `${target}, ¿aceptas esta solicitud?\n\n` +
-    `⏳ Tienes 2 minutos para responder.`,
-    COLOR
+  const embed = new EmbedBuilder()
+    .setColor(info.color)
+    .setTitle(`${info.emoji} Solicitud de ${info.name}`)
+    .setDescription(
+      `${sender} quiere hacerte: **${info.name}**.\n\n` +
+      `${target}, ¿aceptas esta interacción?`
+    )
+    .setFooter({
+      text: 'La solicitud expira en 2 minutos.'
+    })
+    .setTimestamp();
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`accept_${requestId}`)
+      .setLabel('Aceptar')
+      .setStyle(ButtonStyle.Success),
+    new ButtonBuilder()
+      .setCustomId(`reject_${requestId}`)
+      .setLabel('Rechazar')
+      .setStyle(ButtonStyle.Danger)
   );
 
-  const message = await source.channel.send({
-    content: `${target}`,
+  const sent = await channel.send({
     embeds: [embed],
-    components: [createRequestButtons(requestId)]
+    components: [row]
   });
 
-  const request = {
-    id: requestId,
-    type,
-    authorId: author.id,
-    targetId: target.id,
-    guildId: source.guildId,
-    channelId: source.channelId,
-    messageId: message.id,
-    timer: null
-  };
+  const timer = setTimeout(async () => {
+    const request = pendingRequests.get(requestId);
 
-  pendingRequests.set(requestId, request);
-
-  // Expirar solicitud después de 2 minutos
-  request.timer = setTimeout(async () => {
-    const current = pendingRequests.get(requestId);
-
-    if (!current) return;
+    if (!request) return;
 
     pendingRequests.delete(requestId);
 
-    try {
-      await message.edit({
-        embeds: [
-          makeEmbed(
-            '⌛ Solicitud expirada',
-            `La solicitud de ${info.name} ya no está disponible.`,
-            WARNING
-          )
-        ],
-        components: []
-      });
-    } catch (error) {
-      console.error('Error expirando solicitud:', error);
-    }
-  }, REQUEST_TIMEOUT);
+    await sent.edit({
+      embeds: [
+        createEmbed(
+          '⌛ Solicitud expirada',
+          'La solicitud ya no puede aceptarse.'
+        )
+      ],
+      components: []
+    }).catch(() => {});
+  }, interactionTimeout);
+
+  pendingRequests.set(requestId, {
+    type,
+    senderId: sender.id,
+    targetId: target.id,
+    guildId: guild.id,
+    messageId: sent.id,
+    timer
+  });
 
   if (source.isChatInputCommand?.()) {
-    return source.reply({
-      content: '✅ Solicitud enviada.',
+    await source.reply({
+      content: `Solicitud enviada a ${target}.`,
       ephemeral: true
     });
   }
-
-  return source.reply({
-    content: '✅ Solicitud enviada.'
-  });
 }
 
 // ==========================================
-// PROCESAR BOTONES
+// BOTONES DE ACEPTAR Y RECHAZAR
 // ==========================================
 
 async function handleInteractionButton(interaction) {
@@ -408,58 +1074,38 @@ async function handleInteractionButton(interaction) {
   if (
     !customId.startsWith('accept_') &&
     !customId.startsWith('reject_')
-  ) {
-    return false;
-  }
+  ) return false;
 
   const accepted = customId.startsWith('accept_');
-  const requestId = customId.slice(
-    accepted ? 7 : 7
-  );
+  const requestId = customId.slice(7);
 
   const request = pendingRequests.get(requestId);
 
   if (!request) {
     await interaction.reply({
-      content: '⌛ Esta solicitud ya expiró o no existe.',
+      content: '⌛ Esta solicitud ya expiró.',
       ephemeral: true
     });
-
     return true;
   }
 
-  // Solo la persona mencionada puede responder
   if (interaction.user.id !== request.targetId) {
     await interaction.reply({
       content: '❌ Esta solicitud no es para ti.',
       ephemeral: true
     });
-
-    return true;
-  }
-
-  // Evitar que una solicitud de otro servidor sea procesada
-  if (interaction.guildId !== request.guildId) {
-    await interaction.reply({
-      content: '❌ Esta solicitud no pertenece a este servidor.',
-      ephemeral: true
-    });
-
     return true;
   }
 
   clearTimeout(request.timer);
   pendingRequests.delete(requestId);
 
-  const info = interactionTypes[request.type];
-
   if (!accepted) {
     await interaction.update({
       embeds: [
-        makeEmbed(
-          `${info.emoji} Solicitud rechazada`,
-          `<@${request.targetId}> rechazó la solicitud de <@${request.authorId}>.`,
-          DANGER
+        createEmbed(
+          '❌ Solicitud rechazada',
+          `<@${request.targetId}> rechazó la solicitud.`
         )
       ],
       components: []
@@ -468,29 +1114,34 @@ async function handleInteractionButton(interaction) {
     return true;
   }
 
-  // Seleccionar GIF aleatorio
-  const gifUrl = getRandomGif(request.type);
+  await interaction.deferUpdate();
 
-  // Registrar solamente las aceptadas
+  const gifUrl = await getRandomGif(request.type);
+
+  const info = interactionTypes[request.type];
+
   const total = addInteraction(
     request.guildId,
     request.type,
-    request.authorId,
+    request.senderId,
     request.targetId
   );
 
-  const resultEmbed = makeEmbed(
-    `${info.emoji} ¡Solicitud aceptada!`,
-    `<@${request.targetId}> aceptó la solicitud de <@${request.authorId}>.\n\n` +
-    `**Interacciones aceptadas entre ambos:** ${total}`,
-    SUCCESS
-  );
+  const resultEmbed = new EmbedBuilder()
+    .setColor(info.color)
+    .setTitle(`${info.emoji} ¡Interacción aceptada!`)
+    .setDescription(
+      `<@${request.senderId}> y <@${request.targetId}>.\n\n` +
+      `**Interacción:** ${info.name}\n` +
+      `**Total entre ambos:** ${total}`
+    )
+    .setTimestamp();
 
   if (gifUrl) {
     resultEmbed.setImage(gifUrl);
   }
 
-  await interaction.update({
+  await interaction.editReply({
     embeds: [resultEmbed],
     components: []
   });
@@ -499,90 +1150,154 @@ async function handleInteractionButton(interaction) {
 }
 
 // ==========================================
-// CONSULTAR ESTADÍSTICAS
+// ESTADÍSTICAS DE INTERACCIONES
 // ==========================================
 
-function createInteractionStatsEmbed(guildId, type, user1, user2) {
-  const total = getInteractionCount(
-    guildId,
-    type,
-    user1,
-    user2
-  );
+function createInteractionStatsEmbed(guildId, user1, user2) {
+  const embed = new EmbedBuilder()
+    .setColor(0x5865F2)
+    .setTitle('📊 Estadísticas de interacciones')
+    .setDescription(
+      `Estadísticas entre <@${user1}> y <@${user2}>.`
+    );
 
-  const info = interactionTypes[type];
+  for (const [type, info] of Object.entries(interactionTypes)) {
+    const count = getInteractionCount(
+      guildId,
+      type,
+      user1,
+      user2
+    );
 
-  return makeEmbed(
-    `${info.emoji} Estadísticas de ${info.name}`,
-    `**Interacciones aceptadas:** ${total}`,
-    COLOR
-  );
+    embed.addFields({
+      name: `${info.emoji} ${info.name}`,
+      value: `${count}`,
+      inline: true
+    });
+  }
+
+  return embed;
+}
+
+async function commandInteractionStats(message) {
+  const target = message.mentions.users.first();
+
+  if (!target) {
+    return errorMessage(
+      message,
+      'Menciona a alguien para consultar las estadísticas.'
+    );
+  }
+
+  return message.reply({
+    embeds: [
+      createInteractionStatsEmbed(
+        message.guild.id,
+        message.author.id,
+        target.id
+      )
+    ]
+  });
 }
 
 // ==========================================
-// FIN DE LA PARTE 2
-// ==========================================// ==========================================
-// GIF DE GIPHY
+// FIN PARTE 3
+// ==========================================
+// ==========================================
+// BIUTER JR 1.5
+// PARTE 4/6 - SISTEMA DE GIF
 // ==========================================
 
 const GIPHY_API_KEY = process.env.GIPHY_API_KEY;
 
-const gifCache = {};
-
 const gifSearches = {
-  kiss: 'anime cute kiss',
-  abrazo: 'anime cute hug',
-  slap: 'cartoon funny slap',
-  highfive: 'anime high five',
-  pat: 'anime head pat'
+  kiss: [
+    'anime kiss',
+    'cute kiss anime',
+    'romantic anime kiss'
+  ],
+  abrazo: [
+    'anime hug',
+    'cute anime hug',
+    'anime friends hug'
+  ],
+  slap: [
+    'anime slap',
+    'funny anime slap',
+    'cartoon slap'
+  ],
+  highfive: [
+    'anime high five',
+    'friends high five anime',
+    'anime celebration'
+  ],
+  pat: [
+    'anime headpat',
+    'cute anime head pat',
+    'anime pat head'
+  ]
 };
+
+const lastGifByType = {};
 
 async function getRandomGif(type) {
   if (!GIPHY_API_KEY) {
-    console.error('Falta configurar GIPHY_API_KEY');
+    console.error('Falta configurar GIPHY_API_KEY.');
     return null;
   }
 
+  const searches = gifSearches[type];
+
+  if (!searches) return null;
+
   try {
-    if (!gifCache[type] || gifCache[type].length < 100) {
-      const results = [];
+    const search = searches[
+      Math.floor(Math.random() * searches.length)
+    ];
 
-      for (let offset = 0; offset < 100; offset += 50) {
-        const params = new URLSearchParams({
-          api_key: GIPHY_API_KEY,
-          q: gifSearches[type],
-          limit: '50',
-          offset: String(offset),
-          rating: 'g',
-          lang: 'es'
-        });
+    const url = new URL(
+      'https://api.giphy.com/v1/gifs/search'
+    );
 
-        const response = await fetch(
-          `https://api.giphy.com/v1/gifs/search?${params}`
-        );
+    url.searchParams.set('api_key', GIPHY_API_KEY);
+    url.searchParams.set('q', search);
+    url.searchParams.set('limit', '50');
+    url.searchParams.set('rating', 'pg');
+    url.searchParams.set('lang', 'en');
 
-        if (!response.ok) {
-          throw new Error(`GIPHY respondió ${response.status}`);
-        }
+    const response = await fetch(url);
 
-        const data = await response.json();
-
-        for (const gif of data.data || []) {
-          const url = gif.images?.original?.url;
-
-          if (url) results.push(url);
-        }
-      }
-
-      gifCache[type] = [...new Set(results)];
+    if (!response.ok) {
+      throw new Error(`GIPHY respondió ${response.status}`);
     }
 
-    const gifs = gifCache[type];
+    const result = await response.json();
 
-    if (!gifs || gifs.length === 0) return null;
+    const gifs = (result.data || [])
+      .map(gif => gif.images?.original?.url)
+      .filter(Boolean);
 
-    return gifs[randomNumber(0, gifs.length - 1)];
+    if (!gifs.length) return null;
 
+    let availableGifs = gifs;
+
+    if (
+      gifs.length > 1 &&
+      lastGifByType[type]
+    ) {
+      availableGifs = gifs.filter(
+        gif => gif !== lastGifByType[type]
+      );
+    }
+
+    const selected =
+      availableGifs[
+        Math.floor(Math.random() * availableGifs.length)
+      ];
+
+    lastGifByType[type] = selected;
+
+    return selected;
   } catch (error) {
     console.error('Error obteniendo GIF:', error);
     return null;
@@ -590,56 +1305,314 @@ async function getRandomGif(type) {
 }
 
 // ==========================================
+// FIN PARTE 4
+// ==========================================
+// ==========================================
+// BIUTER JR 1.5
+// PARTE 5/6 - COMANDOS CON PREFIJO
+// ==========================================
+
+// ==========================================
+// CARGA DE DATOS
+// ==========================================
+
+function loadJSON(file) {
+  try {
+    if (!fs.existsSync(file)) {
+      fs.writeFileSync(file, '{}');
+    }
+
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    console.error('Error cargando JSON:', error);
+    return {};
+  }
+}
+
+// ==========================================
+// LISTA DE COMANDOS
+// ==========================================
+
+const prefixCommands = {
+  warn: commandWarn,
+  warnings: commandWarnings,
+  clearwarnings: commandClearWarnings,
+  kick: commandKick,
+  ban: commandBan,
+  timeout: commandTimeout,
+  untimeout: commandUntimeout,
+  unban: commandUnban,
+
+  roleadd: commandRoleAdd,
+  roleremove: commandRoleRemove,
+  clear: commandClear,
+  lock: commandLock,
+  unlock: commandUnlock,
+  slowmode: commandSlowmode,
+
+  userinfo: commandUserInfo,
+  serverinfo: commandServerInfo,
+  avatar: commandAvatar,
+  ping: commandPing,
+
+  '8ball': command8ball,
+  dice: commandDice,
+  coin: commandCoin,
+  joke: commandJoke,
+  say: commandSay
+};
+
+// ==========================================
 // COMANDOS DE INTERACCIÓN
 // ==========================================
 
-const interactionSlashCommands = Object.keys(interactionTypes).map(type =>
-  new SlashCommandBuilder()
-    .setName(type)
-    .setDescription(`Solicitar ${interactionTypes[type].name}`)
-    .addUserOption(option =>
-      option
-        .setName('usuario')
-        .setDescription('Usuario al que enviar la solicitud')
-        .setRequired(true)
+const interactionAliases = {
+  kiss: 'kiss',
+  beso: 'kiss',
+  abrazo: 'abrazo',
+  slap: 'slap',
+  bofetada: 'slap',
+  highfive: 'highfive',
+  pat: 'pat'
+};
+
+// ==========================================
+// AYUDA
+// ==========================================
+
+async function commandHelp(message) {
+  const embed = new EmbedBuilder()
+    .setColor(0x5865F2)
+    .setTitle('📚 Biuter JR | Ayuda')
+    .setDescription('Lista de comandos disponibles.')
+    .addFields(
+      {
+        name: '🛡️ Moderación',
+        value:
+          '`-warn` `-warnings` `-clearwarnings`\n' +
+          '`-kick` `-ban` `-unban`\n' +
+          '`-timeout` `-untimeout`'
+      },
+      {
+        name: '⚙️ Administración',
+        value:
+          '`-roleadd` `-roleremove`\n' +
+          '`-clear` `-lock` `-unlock` `-slowmode`'
+      },
+      {
+        name: '🔎 Información',
+        value:
+          '`-userinfo` `-serverinfo`\n' +
+          '`-avatar` `-ping`'
+      },
+      {
+        name: '🎮 Diversión',
+        value:
+          '`-8ball` `-dice` `-coin`\n' +
+          '`-joke` `-say`'
+      },
+      {
+        name: '💞 Interacciones',
+        value:
+          '`-kiss @usuario`\n' +
+          '`-abrazo @usuario`\n' +
+          '`-slap @usuario`\n' +
+          '`-highfive @usuario`\n' +
+          '`-pat @usuario`\n' +
+          '`-interacciones @usuario`'
+      }
     )
-);
+    .setFooter({
+      text: 'Biuter JR 1.5'
+    });
 
-const statsSlashCommand = new SlashCommandBuilder()
-  .setName('interacciones')
-  .setDescription('Consultar interacciones aceptadas')
-  .addStringOption(option =>
-    option
-      .setName('tipo')
-      .setDescription('Tipo de interacción')
-      .setRequired(true)
-      .addChoices(
-        { name: 'Beso', value: 'kiss' },
-        { name: 'Abrazo', value: 'abrazo' },
-        { name: 'Broma', value: 'slap' },
-        { name: 'Choca esos cinco', value: 'highfive' },
-        { name: 'Palmadita', value: 'pat' }
-      )
-  )
-  .addUserOption(option =>
-    option
-      .setName('usuario')
-      .setDescription('Usuario para consultar')
-      .setRequired(true)
-  );
+  return message.reply({ embeds: [embed] });
+}
 
-const interactionCommands = [
-  ...interactionSlashCommands,
-  statsSlashCommand
+// ==========================================
+// EVENTO DE MENSAJES
+// ==========================================
+
+client.on('messageCreate', async message => {
+  if (message.author.bot || !message.guild) return;
+
+  if (!message.content.startsWith(PREFIX)) return;
+
+  const args = message.content
+    .slice(PREFIX.length)
+    .trim()
+    .split(/\s+/);
+
+  const command = args.shift()?.toLowerCase();
+
+  if (!command) return;
+
+  try {
+    if (command === 'help' || command === 'ayuda') {
+      return commandHelp(message);
+    }
+
+    if (command === 'interacciones') {
+      return commandInteractionStats(message);
+    }
+
+    if (interactionAliases[command]) {
+      const target = message.mentions.members.first();
+
+      return sendInteractionRequest(
+        message,
+        interactionAliases[command],
+        target
+      );
+    }
+
+    const handler = prefixCommands[command];
+
+    if (handler) {
+      return await handler(message, args);
+    }
+  } catch (error) {
+    console.error(`Error en comando ${command}:`, error);
+
+    if (!message.replied) {
+      await errorMessage(
+        message,
+        'Ocurrió un error al ejecutar el comando.'
+      ).catch(() => {});
+    }
+  }
+});
+
+// ==========================================
+// FIN PARTE 5
+// ==========================================
+// ==========================================
+// BIUTER JR 1.5
+// PARTE 6/6 - SLASH COMMANDS Y ARRANQUE
+// ==========================================
+
+const slashCommands = [
+  new SlashCommandBuilder().setName('help').setDescription('Ver todos los comandos'),
+
+  new SlashCommandBuilder().setName('ping').setDescription('Ver latencia'),
+  new SlashCommandBuilder().setName('joke').setDescription('Contar un chiste'),
+  new SlashCommandBuilder().setName('coin').setDescription('Lanzar una moneda'),
+  new SlashCommandBuilder().setName('dice').setDescription('Lanzar un dado'),
+
+  new SlashCommandBuilder()
+    .setName('8ball')
+    .setDescription('Preguntar a la bola mágica')
+    .addStringOption(o => o.setName('pregunta').setDescription('Tu pregunta').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('avatar')
+    .setDescription('Ver un avatar')
+    .addUserOption(o => o.setName('usuario').setDescription('Usuario')),
+
+  new SlashCommandBuilder()
+    .setName('userinfo')
+    .setDescription('Información de usuario')
+    .addUserOption(o => o.setName('usuario').setDescription('Usuario')),
+
+  new SlashCommandBuilder().setName('serverinfo').setDescription('Información del servidor'),
+
+  new SlashCommandBuilder()
+    .setName('kiss')
+    .setDescription('Enviar una solicitud de beso')
+    .addUserOption(o => o.setName('usuario').setDescription('Destinatario').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('abrazo')
+    .setDescription('Enviar una solicitud de abrazo')
+    .addUserOption(o => o.setName('usuario').setDescription('Destinatario').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('slap')
+    .setDescription('Enviar una solicitud de bofetada')
+    .addUserOption(o => o.setName('usuario').setDescription('Destinatario').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('highfive')
+    .setDescription('Enviar una solicitud de choca esos cinco')
+    .addUserOption(o => o.setName('usuario').setDescription('Destinatario').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('pat')
+    .setDescription('Enviar una solicitud de caricia en la cabeza')
+    .addUserOption(o => o.setName('usuario').setDescription('Destinatario').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('interacciones')
+    .setDescription('Ver estadísticas de interacciones')
+    .addUserOption(o => o.setName('usuario').setDescription('Usuario').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('warn')
+    .setDescription('Advertir a un usuario')
+    .addUserOption(o => o.setName('usuario').setDescription('Usuario').setRequired(true))
+    .addStringOption(o => o.setName('razon').setDescription('Razón')),
+
+  new SlashCommandBuilder()
+    .setName('warnings')
+    .setDescription('Consultar advertencias')
+    .addUserOption(o => o.setName('usuario').setDescription('Usuario').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('clearwarnings')
+    .setDescription('Eliminar advertencias')
+    .addUserOption(o => o.setName('usuario').setDescription('Usuario').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('kick')
+    .setDescription('Expulsar usuario')
+    .addUserOption(o => o.setName('usuario').setDescription('Usuario').setRequired(true))
+    .addStringOption(o => o.setName('razon').setDescription('Razón')),
+
+  new SlashCommandBuilder()
+    .setName('ban')
+    .setDescription('Banear usuario')
+    .addUserOption(o => o.setName('usuario').setDescription('Usuario').setRequired(true))
+    .addStringOption(o => o.setName('razon').setDescription('Razón')),
+
+  new SlashCommandBuilder()
+    .setName('timeout')
+    .setDescription('Aplicar timeout')
+    .addUserOption(o => o.setName('usuario').setDescription('Usuario').setRequired(true))
+    .addStringOption(o => o.setName('duracion').setDescription('Ejemplo: 10m').setRequired(true))
+    .addStringOption(o => o.setName('razon').setDescription('Razón')),
+
+  new SlashCommandBuilder()
+    .setName('untimeout')
+    .setDescription('Quitar timeout')
+    .addUserOption(o => o.setName('usuario').setDescription('Usuario').setRequired(true)),
+
+  new SlashCommandBuilder()
+    .setName('unban')
+    .setDescription('Quitar un ban')
+    .addStringOption(o => o.setName('id').setDescription('ID del usuario').setRequired(true))
+    .addStringOption(o => o.setName('razon').setDescription('Razón')),
+
+  new SlashCommandBuilder()
+    .setName('clear')
+    .setDescription('Eliminar mensajes')
+    .addIntegerOption(o => o.setName('cantidad').setDescription('Entre 1 y 100').setRequired(true).setMinValue(1).setMaxValue(100)),
+
+  new SlashCommandBuilder().setName('lock').setDescription('Bloquear canal'),
+  new SlashCommandBuilder().setName('unlock').setDescription('Desbloquear canal'),
+
+  new SlashCommandBuilder()
+    .setName('slowmode')
+    .setDescription('Configurar slowmode')
+    .addIntegerOption(o => o.setName('segundos').setDescription('Entre 0 y 21600').setRequired(true).setMinValue(0).setMaxValue(21600))
 ];
 
 // ==========================================
-// REGISTRAR COMANDOS SLASH
+// REGISTRAR COMANDOS
 // ==========================================
 
-async function registerInteractionCommands() {
-  if (!CLIENT_ID || !TOKEN) {
-    console.log('Falta CLIENT_ID o DISCORD_TOKEN.');
+async function registerSlashCommands() {
+  if (!CLIENT_ID) {
+    console.error('Falta configurar CLIENT_ID.');
     return;
   }
 
@@ -647,64 +1620,28 @@ async function registerInteractionCommands() {
 
   await rest.put(
     Routes.applicationCommands(CLIENT_ID),
-    {
-      body: interactionCommands.map(command => command.toJSON())
-    }
+    { body: slashCommands.map(command => command.toJSON()) }
   );
 
-  console.log('Comandos de interacción registrados.');
+  console.log('Comandos slash registrados.');
 }
 
 // ==========================================
-// COMANDOS CON PREFIJO
+// RESPUESTA SLASH
 // ==========================================
 
-client.on('messageCreate', async message => {
-  if (message.author.bot || !message.guild) return;
-  if (!message.content.startsWith(PREFIX)) return;
+async function slashReply(interaction, title, description, color = 0x5865F2) {
+  const embed = createEmbed(title, description, color);
 
-  const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
-  const command = args.shift()?.toLowerCase();
-
-  if (interactionTypes[command]) {
-    const target = message.mentions.users.first();
-
-    if (!target) {
-      return message.reply(
-        `❌ Uso correcto: \`${PREFIX}${command} @usuario\``
-      );
-    }
-
-    return sendInteractionRequest(
-      message,
-      command,
-      target
-    );
+  if (interaction.deferred || interaction.replied) {
+    return interaction.editReply({ embeds: [embed] });
   }
 
-  if (command === 'interacciones') {
-    const type = args[0]?.toLowerCase();
-    const target = message.mentions.users.first();
-
-    if (!interactionTypes[type] || !target) {
-      return message.reply(
-        'Uso: `-interacciones kiss @usuario`'
-      );
-    }
-
-    const embed = createInteractionStatsEmbed(
-      message.guildId,
-      type,
-      message.author.id,
-      target.id
-    );
-
-    return message.reply({ embeds: [embed] });
-  }
-});
+  return interaction.reply({ embeds: [embed] });
+}
 
 // ==========================================
-// COMANDOS SLASH Y BOTONES
+// EVENTO DE INTERACCIONES
 // ==========================================
 
 client.on('interactionCreate', async interaction => {
@@ -718,38 +1655,136 @@ client.on('interactionCreate', async interaction => {
 
     const command = interaction.commandName;
 
-    if (interactionTypes[command]) {
-      const target = interaction.options.getUser('usuario');
-
-      await sendInteractionRequest(
-        interaction,
-        command,
-        target
+    if (command === 'help') {
+      const embed = createEmbed(
+        '📚 Biuter JR | Ayuda',
+        'Moderación: `/warn`, `/warnings`, `/clearwarnings`, `/kick`, `/ban`, `/unban`, `/timeout`, `/untimeout`, `/clear`, `/lock`, `/unlock`, `/slowmode`.\n\n' +
+        'Diversión: `/8ball`, `/dice`, `/coin`, `/joke`, `/ping`.\n\n' +
+        'Interacciones: `/kiss`, `/abrazo`, `/slap`, `/highfive`, `/pat`, `/interacciones`.'
       );
+      return interaction.reply({ embeds: [embed] });
+    }
 
+    if (interactionTypes[command]) {
+      const target = interaction.options.getMember('usuario');
+
+      if (!target) {
+        return interaction.reply({
+          content: 'No encontré a ese usuario en el servidor.',
+          ephemeral: true
+        });
+      }
+
+      await sendInteractionRequest(interaction, command, target);
       return;
     }
 
     if (command === 'interacciones') {
-      const type = interaction.options.getString('tipo');
       const target = interaction.options.getUser('usuario');
 
-      const embed = createInteractionStatsEmbed(
-        interaction.guildId,
-        type,
-        interaction.user.id,
-        target.id
-      );
-
-      await interaction.reply({ embeds: [embed] });
+      return interaction.reply({
+        embeds: [
+          createInteractionStatsEmbed(
+            interaction.guildId,
+            interaction.user.id,
+            target.id
+          )
+        ]
+      });
     }
+
+    if (command === 'ping') {
+      return interaction.reply(
+        `🏓 Pong! API: ${Math.round(client.ws.ping)}ms`
+      );
+    }
+
+    if (command === 'joke') {
+      const jokes = [
+        '¿Qué hace una abeja en el gimnasio? ¡Zum-ba!',
+        '¿Qué le dice un techo a otro? Techo de menos.',
+        '¿Cuál es el colmo de un jardinero? Que lo dejen plantado.'
+      ];
+
+      return interaction.reply(
+        jokes[Math.floor(Math.random() * jokes.length)]
+      );
+    }
+
+    if (command === 'coin') {
+      return interaction.reply(
+        `🪙 Salió **${Math.random() < 0.5 ? 'Cara' : 'Cruz'}**.`
+      );
+    }
+
+    if (command === 'dice') {
+      return interaction.reply(
+        `🎲 Salió **${Math.floor(Math.random() * 6) + 1}**.`
+      );
+    }
+
+    if (command === '8ball') {
+      const answers = [
+        'Sí, definitivamente.',
+        'Es muy probable.',
+        'Puede ser.',
+        'No parece probable.',
+        'Definitivamente no.'
+      ];
+
+      return interaction.reply(
+        `🎱 ${answers[Math.floor(Math.random() * answers.length)]}`
+      );
+    }
+
+    if (command === 'avatar') {
+      const user = interaction.options.getUser('usuario') || interaction.user;
+
+      const embed = createEmbed('🖼️ Avatar', `Avatar de ${user}`)
+        .setImage(user.displayAvatarURL({ size: 1024 }));
+
+      return interaction.reply({ embeds: [embed] });
+    }
+
+    if (command === 'userinfo') {
+      const user = interaction.options.getUser('usuario') || interaction.user;
+      const member = await interaction.guild.members.fetch(user.id);
+
+      const embed = createEmbed(
+        '👤 Información del usuario',
+        `**Usuario:** ${user.tag}\n**ID:** ${user.id}\n**Cuenta creada:** <t:${Math.floor(user.createdTimestamp / 1000)}:F>\n**Entró al servidor:** <t:${Math.floor(member.joinedTimestamp / 1000)}:F>`
+      ).setThumbnail(user.displayAvatarURL());
+
+      return interaction.reply({ embeds: [embed] });
+    }
+
+    if (command === 'serverinfo') {
+      const guild = interaction.guild;
+
+      return interaction.reply({
+        embeds: [
+          createEmbed(
+            '🏠 Información del servidor',
+            `**Nombre:** ${guild.name}\n**Miembros:** ${guild.memberCount}\n**Canales:** ${guild.channels.cache.size}\n**Roles:** ${guild.roles.cache.size}`
+          )
+        ]
+      });
+    }
+
+    // Los comandos de moderación slash se procesarán aquí.
+    // No se ejecutan sin comprobar permisos y jerarquía de roles.
+
+    return interaction.reply({
+      content: 'Este comando todavía no tiene su ejecución configurada.',
+      ephemeral: true
+    });
 
   } catch (error) {
     console.error('Error en interacción:', error);
 
-    if (!interaction.replied && !interaction.deferred) {
+    if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
       await interaction.reply({
-        content: '❌ Ocurrió un error al procesar el comando.',
+        content: 'Ocurrió un error al ejecutar el comando.',
         ephemeral: true
       }).catch(() => {});
     }
@@ -768,18 +1803,10 @@ client.once('ready', async () => {
   });
 
   try {
-    await registerInteractionCommands();
+    await registerSlashCommands();
   } catch (error) {
-    console.error('Error registrando comandos:', error);
+    console.error('Error registrando slash commands:', error);
   }
 });
 
-if (!TOKEN) {
-  console.error('No se encontró DISCORD_TOKEN.');
-  process.exit(1);
-}
-
-client.login(TOKEN);
-
-
-    
+client.login(TOKEN);        
