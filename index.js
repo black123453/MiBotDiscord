@@ -1,396 +1,435 @@
+// ==========================================
+// BIUTER JR - SISTEMA PRINCIPAL
+// ==========================================
+
 const {
   Client,
   GatewayIntentBits,
-  PermissionsBitField,
-  EmbedBuilder
+  EmbedBuilder,
+  PermissionsBitField
 } = require('discord.js');
 
 const fs = require('node:fs');
+const path = require('node:path');
+
+// ==========================================
+// CONFIGURACIÓN
+// ==========================================
+
 const PREFIX = '-';
 const TOKEN = process.env.DISCORD_TOKEN;
 
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.MessageContent,
-    GatewayIntentBits.GuildMembers,
-    GatewayIntentBits.GuildMessageReactions
+    GatewayIntentBits.GuildModeration
   ]
 });
 
-const COLORS = {
-  main: 0x5865F2,
-  success: 0x57F287,
-  warning: 0xFEE75C,
-  danger: 0xED4245
-};
+// ==========================================
+// ARCHIVOS Y DATOS
+// ==========================================
 
-let warnings = {};
+const warningsPath = path.join(__dirname, 'warnings.json');
+const kissesPath = path.join(__dirname, 'kiss-counts.json');
 
-try {
-  if (fs.existsSync('./warnings.json')) {
-    warnings = JSON.parse(fs.readFileSync('./warnings.json', 'utf8'));
+function loadJSON(file, fallback = {}) {
+  try {
+    if (!fs.existsSync(file)) {
+      fs.writeFileSync(file, JSON.stringify(fallback, null, 2));
+      return fallback;
+    }
+
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch (error) {
+    console.error(`Error leyendo ${file}:`, error);
+    return fallback;
   }
-} catch (error) {
-  console.error('Error leyendo advertencias:', error);
 }
 
-function saveWarnings() {
-  fs.writeFileSync('./warnings.json', JSON.stringify(warnings, null, 2));
+function saveJSON(file, data) {
+  try {
+    fs.writeFileSync(file, JSON.stringify(data, null, 2));
+  } catch (error) {
+    console.error(`Error guardando ${file}:`, error);
+  }
 }
 
-function makeEmbed(title, description, color = COLORS.main) {
+const warnings = loadJSON(warningsPath);
+const kissCounts = loadJSON(kissesPath);
+
+// ==========================================
+// EMBEDS Y RESPUESTAS
+// ==========================================
+
+function makeEmbed(title, description) {
   return new EmbedBuilder()
-    .setColor(color)
+    .setColor(0x5865F2)
     .setTitle(title)
     .setDescription(description)
     .setFooter({ text: 'Biuter JR • Sistema de administración' })
     .setTimestamp();
 }
 
-function respond(message, title, description, color = COLORS.main) {
-  return message.reply({
-    embeds: [makeEmbed(title, description, color)]
-  });
+async function respond(message, embed) {
+  return message.reply({ embeds: [embed] });
 }
 
-function fail(message, description) {
-  return respond(message, '⚠️ ACCIÓN NO COMPLETADA', description, COLORS.danger);
+async function fail(message, description) {
+  return respond(
+    message,
+    makeEmbed('❌ NO SE PUDO REALIZAR', description)
+      .setColor(0xED4245)
+  );
 }
 
-function getTarget(message) {
-  return message.mentions.members.first();
+function getReason(args, start = 1) {
+  return args.slice(start).join(' ').trim() || 'Sin razón especificada';
 }
 
-function getReason(args, start) {
-  return args.slice(start).join(' ') || 'Sin razón especificada';
-}
+function getDuration(input) {
+  if (!input) return null;
 
-function getDuration(value) {
-  const match = /^(\d+)(s|m|h|d)$/i.exec(value || '');
-
+  const match = input.match(/^(\d+)(s|m|h|d)$/i);
   if (!match) return null;
 
-  const units = {
+  const amount = Number(match[1]);
+  const unit = match[2].toLowerCase();
+
+  const multipliers = {
     s: 1000,
     m: 60000,
     h: 3600000,
     d: 86400000
   };
 
-  const amount = Number(match[1]);
+  const duration = amount * multipliers[unit];
 
-  if (!Number.isSafeInteger(amount) || amount < 1) return null;
+  if (!Number.isSafeInteger(duration)) return null;
+  if (duration < 1000 || duration > 2419200000) return null;
 
-  return amount * units[match[2].toLowerCase()];
+  return duration;
 }
 
-function checkPermission(message, permission) {
-  return message.member.permissions.has(permission);
+// ==========================================
+// PERMISOS
+// ==========================================
+
+function checkModeration(message, permission) {
+  if (!message.member.permissions.has(permission)) {
+    fail(message, 'No tienes permiso para utilizar este comando.');
+    return false;
+  }
+
+  if (!message.guild.members.me.permissions.has(permission)) {
+    fail(message, 'Biuter JR no tiene el permiso necesario.');
+    return false;
+  }
+
+  return true;
 }
 
-function checkModeration(message, target, permission) {
-  const bot = message.guild.members.me;
-
-  if (!target) return 'Debes mencionar a un usuario.';
-  if (target.id === message.author.id) return 'No puedes sancionarte a ti mismo.';
-  if (target.id === client.user.id) return 'No puedes sancionar al bot.';
-  if (target.id === message.guild.ownerId) return 'No puedes sancionar al propietario.';
-
-  if (!checkPermission(message, permission)) {
-    return 'No tienes el permiso necesario.';
-  }
-
-  if (!bot.permissions.has(permission)) {
-    return 'A Biuter JR le falta el permiso necesario.';
-  }
-
-  if (
-    message.author.id !== message.guild.ownerId &&
-    target.roles.highest.position >= message.member.roles.highest.position
-  ) {
-    return 'Tu rol debe estar por encima del usuario.';
-  }
-
-  if (target.roles.highest.position >= bot.roles.highest.position) {
-    return 'El rol de Biuter JR debe estar por encima del usuario.';
-  }
-
-  return null;
-}
-
-async function sendDM(user, guild, title, reason, extra = '') {
+async function sendDM(member, embed) {
   try {
-    await user.send({
-      embeds: [
-        makeEmbed(
-          `📩 ${title} • ${guild.name}`,
-          `**Motivo:** ${reason}${extra ? `\n**Duración:** ${extra}` : ''}`,
-          COLORS.danger
-        )
-      ]
-    });
-
+    await member.send({ embeds: [embed] });
     return true;
   } catch {
     return false;
   }
 }
 
+// ==========================================
+// EVENTO READY
+// ==========================================
+
 client.once('ready', () => {
   console.log(`Biuter JR conectado como ${client.user.tag}`);
-  client.user.setActivity('-help | Administración');
+
+  client.user.setPresence({
+    activities: [{ name: 'Administrando el servidor', type: 0 }],
+    status: 'online'
+  });
 });
+
+// ==========================================
+// EVENTO DE MENSAJES
+// ==========================================
 
 client.on('messageCreate', async message => {
   if (!message.guild || message.author.bot) return;
   if (!message.content.startsWith(PREFIX)) return;
 
   const args = message.content.slice(PREFIX.length).trim().split(/\s+/);
-  const command = (args.shift() || '').toLowerCase();
-  const target = getTarget(message);
+  const command = args.shift()?.toLowerCase();
+
+  if (!command) return;
 
   try {
+      // ==========================================
+    // AYUDA
+    // ==========================================
 
     if (command === 'help' || command === 'ayuda') {
-      const help = makeEmbed(
+      const embed = makeEmbed(
         '🤖 BIUTER JR • COMANDOS',
-        'Centro de ayuda y administración.'
-      ).addFields(
-        {
-          name: '🛡️ MODERACIÓN',
-          value: '`-warn` `-warnings` `-clearwarnings`\n`-timeout` `-untimeout` `-kick` `-ban` `-unban`'
-        },
-        {
-          name: '🔧 ADMINISTRACIÓN',
-          value: '`-clear` `-lock` `-unlock` `-slowmode`\n`-roleadd` `-roleremove`'
-        },
-        {
-          name: '🔎 INFORMACIÓN',
-          value: '`-userinfo` `-serverinfo` `-avatar`'
-        },
-        {
-          name: '🎉 DIVERSIÓN',
-          value: '`-poll` `-8ball` `-dado` `-coinflip` `-sorteo`'
-        }
+        '**MODERACIÓN**\n' +
+        '`-warn` `-warnings` `-clearwarnings`\n' +
+        '`-timeout` `-untimeout` `-kick` `-ban` `-unban`\n\n' +
+        '**ADMINISTRACIÓN**\n' +
+        '`-clear` `-lock` `-unlock` `-slowmode`\n' +
+        '`-roleadd` `-roleremove`\n\n' +
+        '**INFORMACIÓN**\n' +
+        '`-userinfo` `-serverinfo` `-avatar`\n\n' +
+        '**DIVERSIÓN**\n' +
+        '`-poll` `-8ball` `-dado` `-coinflip` `-sorteo` `-kiss`'
       );
 
-      return message.reply({ embeds: [help] });
-    }    // ==============================
-    // MODERACIÓN
-    // ==============================
+      return respond(message, embed);
+    }
+
+    // ==========================================
+    // WARN
+    // ==========================================
 
     if (command === 'warn') {
-      if (!checkModeration(message, 'ModerateMembers')) return;
+      if (!checkModeration(message, PermissionsBitField.Flags.ModerateMembers)) return;
 
-      const user = message.mentions.members.first();
+      const member = message.mentions.members.first();
       const reason = getReason(args, 1);
 
-      if (!user) return fail(message, 'Debes mencionar a un usuario.');
-      if (!reason) return fail(message, 'Escribe la razón de la advertencia.');
-      if (user.id === message.author.id) return fail(message, 'No puedes advertirte a ti mismo.');
-      if (user.id === client.user.id) return fail(message, 'No puedes advertirme.');
+      if (!member) return fail(message, 'Menciona al usuario.');
+      if (member.id === message.author.id) return fail(message, 'No puedes advertirte a ti mismo.');
 
-      const list = warnings.get(user.id) || [];
+      const list = warnings[member.id] || [];
+
       list.push({
         reason,
         moderator: message.author.tag,
         date: new Date().toISOString()
       });
 
-      warnings.set(user.id, list);
-      saveWarnings();
+      warnings[member.id] = list;
+      saveJSON(warningsPath, warnings);
 
-      await sendDM(user, makeEmbed(
+      await sendDM(member, makeEmbed(
         '⚠️ Has recibido una advertencia',
-        `Servidor: **${message.guild.name}**\nModerador: **${message.author.tag}**\nRazón: **${reason}**`
+        `Servidor: **${message.guild.name}**\nRazón: **${reason}**`
       ));
 
       return respond(message, makeEmbed(
         '⚠️ ADVERTENCIA REGISTRADA',
-        `Usuario: ${user}\nModerador: ${message.author}\nRazón: ${reason}\nTotal de advertencias: **${list.length}**`
+        `Usuario: ${member}\nRazón: **${reason}**\nTotal de advertencias: **${list.length}**`
       ));
     }
 
+    // ==========================================
+    // WARNINGS
+    // ==========================================
+
     if (command === 'warnings') {
-      if (!checkModeration(message, 'ModerateMembers')) return;
+      if (!checkModeration(message, PermissionsBitField.Flags.ModerateMembers)) return;
 
-      const user = message.mentions.members.first();
-      if (!user) return fail(message, 'Menciona al usuario.');
+      const member = message.mentions.members.first();
+      if (!member) return fail(message, 'Menciona al usuario.');
 
-      const list = warnings.get(user.id) || [];
+      const list = warnings[member.id] || [];
 
       if (!list.length) {
         return respond(message, makeEmbed(
-          '📋 REGISTRO DE ADVERTENCIAS',
-          `${user} no tiene advertencias registradas.`
+          '📋 ADVERTENCIAS',
+          `${member} no tiene advertencias.`
         ));
       }
 
-      const description = list.map((w, i) =>
-        `**${i + 1}.** ${w.reason}\nModerador: ${w.moderator}`
+      const description = list.map((warning, index) =>
+        `**${index + 1}.** ${warning.reason}\nModerador: ${warning.moderator}`
       ).join('\n\n');
 
       return respond(message, makeEmbed(
-        `📋 ADVERTENCIAS DE ${user.user.username}`,
+        `📋 ADVERTENCIAS DE ${member.user.username}`,
         description
       ));
     }
 
+    // ==========================================
+    // CLEAR WARNINGS
+    // ==========================================
+
     if (command === 'clearwarnings') {
-      if (!checkModeration(message, 'ModerateMembers')) return;
+      if (!checkModeration(message, PermissionsBitField.Flags.ModerateMembers)) return;
 
-      const user = message.mentions.members.first();
-      if (!user) return fail(message, 'Menciona al usuario.');
+      const member = message.mentions.members.first();
+      if (!member) return fail(message, 'Menciona al usuario.');
 
-      warnings.delete(user.id);
-      saveWarnings();
+      delete warnings[member.id];
+      saveJSON(warningsPath, warnings);
 
       return respond(message, makeEmbed(
         '🧹 ADVERTENCIAS ELIMINADAS',
-        `Se limpiaron las advertencias de ${user}.`
+        `Se eliminaron las advertencias de ${member}.`
       ));
     }
 
-    if (command === 'timeout') {
-      if (!checkModeration(message, 'ModerateMembers')) return;
+    // ==========================================
+    // TIMEOUT
+    // ==========================================
 
-      const user = message.mentions.members.first();
+    if (command === 'timeout') {
+      if (!checkModeration(message, PermissionsBitField.Flags.ModerateMembers)) return;
+
+      const member = message.mentions.members.first();
       const duration = getDuration(args[1]);
       const reason = getReason(args, 2);
 
-      if (!user) return fail(message, 'Menciona al usuario.');
-      if (!duration) return fail(message, 'Tiempo inválido. Ejemplo: `-timeout @usuario 10m razón`.');
-      if (!reason) return fail(message, 'Escribe la razón.');
-      if (!user.moderatable) return fail(message, 'No puedo aplicar timeout a ese usuario.');
+      if (!member) return fail(message, 'Menciona al usuario.');
+      if (!duration) return fail(message, 'Ejemplo: `-timeout @usuario 10m razón`.');
+      if (!member.moderatable) return fail(message, 'No puedo aplicar timeout a ese usuario.');
 
-      await user.timeout(duration, reason);
+      await member.timeout(duration, reason);
 
-      await sendDM(user, makeEmbed(
-        '🔇 Has recibido un timeout',
+      await sendDM(member, makeEmbed(
+        '🔇 HAS RECIBIDO UN TIMEOUT',
         `Servidor: **${message.guild.name}**\nDuración: **${args[1]}**\nRazón: **${reason}**`
       ));
 
       return respond(message, makeEmbed(
         '🔇 TIMEOUT APLICADO',
-        `Usuario: ${user}\nDuración: **${args[1]}**\nRazón: **${reason}**`
+        `Usuario: ${member}\nDuración: **${args[1]}**\nRazón: **${reason}**`
       ));
     }
 
+    // ==========================================
+    // UNTIMEOUT
+    // ==========================================
+
     if (command === 'untimeout') {
-      if (!checkModeration(message, 'ModerateMembers')) return;
+      if (!checkModeration(message, PermissionsBitField.Flags.ModerateMembers)) return;
 
-      const user = message.mentions.members.first();
-      if (!user) return fail(message, 'Menciona al usuario.');
-      if (!user.moderatable) return fail(message, 'No puedo quitar el timeout a ese usuario.');
+      const member = message.mentions.members.first();
+      if (!member) return fail(message, 'Menciona al usuario.');
+      if (!member.moderatable) return fail(message, 'No puedo quitarle el timeout.');
 
-      await user.timeout(null);
+      await member.timeout(null);
 
-      await sendDM(user, makeEmbed(
-        '🔊 Timeout retirado',
-        `El timeout que tenías en **${message.guild.name}** fue retirado.`
+      await sendDM(member, makeEmbed(
+        '🔊 TIMEOUT RETIRADO',
+        `Tu timeout en **${message.guild.name}** fue retirado.`
       ));
 
       return respond(message, makeEmbed(
         '🔊 TIMEOUT RETIRADO',
-        `Se retiró el timeout de ${user}.`
+        `Se retiró el timeout de ${member}.`
       ));
     }
 
-    if (command === 'kick') {
-      if (!checkModeration(message, 'KickMembers')) return;
+    // ==========================================
+    // KICK
+    // ==========================================
 
-      const user = message.mentions.members.first();
+    if (command === 'kick') {
+      if (!checkModeration(message, PermissionsBitField.Flags.KickMembers)) return;
+
+      const member = message.mentions.members.first();
       const reason = getReason(args, 1);
 
-      if (!user) return fail(message, 'Menciona al usuario.');
-      if (!reason) return fail(message, 'Escribe la razón.');
-      if (!user.kickable) return fail(message, 'No puedo expulsar a ese usuario.');
+      if (!member) return fail(message, 'Menciona al usuario.');
+      if (!member.kickable) return fail(message, 'No puedo expulsar a ese usuario.');
 
-      await sendDM(user, makeEmbed(
-        '👢 Has sido expulsado',
+      await sendDM(member, makeEmbed(
+        '👢 HAS SIDO EXPULSADO',
         `Servidor: **${message.guild.name}**\nRazón: **${reason}**`
       ));
 
-      await user.kick(reason);
+      await member.kick(reason);
 
       return respond(message, makeEmbed(
         '👢 USUARIO EXPULSADO',
-        `Usuario: **${user.user.tag}**\nRazón: **${reason}**`
+        `Usuario: **${member.user.tag}**\nRazón: **${reason}**`
       ));
     }
 
-    if (command === 'ban') {
-      if (!checkModeration(message, 'BanMembers')) return;
+    // ==========================================
+    // BAN
+    // ==========================================
 
-      const user = message.mentions.members.first();
+    if (command === 'ban') {
+      if (!checkModeration(message, PermissionsBitField.Flags.BanMembers)) return;
+
+      const member = message.mentions.members.first();
       const reason = getReason(args, 1);
 
-      if (!user) return fail(message, 'Menciona al usuario.');
-      if (!reason) return fail(message, 'Escribe la razón.');
-      if (!user.bannable) return fail(message, 'No puedo banear a ese usuario.');
+      if (!member) return fail(message, 'Menciona al usuario.');
+      if (!member.bannable) return fail(message, 'No puedo banear a ese usuario.');
 
-      await sendDM(user, makeEmbed(
-        '🔨 Has sido baneado',
+      await sendDM(member, makeEmbed(
+        '🔨 HAS SIDO BANEADO',
         `Servidor: **${message.guild.name}**\nRazón: **${reason}**`
       ));
 
-      await user.ban({ reason });
+      await member.ban({ reason });
 
       return respond(message, makeEmbed(
         '🔨 USUARIO BANEADO',
-        `Usuario: **${user.user.tag}**\nRazón: **${reason}**`
+        `Usuario: **${member.user.tag}**\nRazón: **${reason}**`
       ));
     }
 
+    // ==========================================
+    // UNBAN
+    // ==========================================
+
     if (command === 'unban') {
-      if (!checkModeration(message, 'BanMembers')) return;
+      if (!checkModeration(message, PermissionsBitField.Flags.BanMembers)) return;
 
       const userId = args[0]?.replace(/[<@!>]/g, '');
+
       if (!userId || !/^\d{17,20}$/.test(userId)) {
-        return fail(message, 'Escribe el ID del usuario. Ejemplo: `-unban 123456789012345678`.');
+        return fail(message, 'Escribe un ID de usuario válido.');
       }
 
-      try {
-        const user = await client.users.fetch(userId);
-        await message.guild.members.unban(userId);
+      await message.guild.members.unban(userId);
 
-        await sendDM(user, makeEmbed(
-          '🔓 Baneo retirado',
-          `Tu baneo en **${message.guild.name}** fue retirado.`
-        ));
+      return respond(message, makeEmbed(
+        '🔓 B ANEO RETIRADO',
+        `Se retiró el baneo del usuario con ID **${userId}**.`
+      ));
+    }
 
-        return respond(message, makeEmbed(
-          '🔓 BANE0 RETIRADO',
-          `Se retiró el baneo de **${user.tag}**.`
-        ));
-      } catch {
-        return fail(message, 'No se pudo retirar el baneo. Comprueba el ID.');
-      }
-    }    // ==============================
-    // ADMINISTRACIÓN
-    // ==============================
+    // ==========================================
+    // CLEAR
+    // ==========================================
 
     if (command === 'clear') {
-      if (!checkModeration(message, 'ManageMessages')) return;
+      if (!checkModeration(message, PermissionsBitField.Flags.ManageMessages)) return;
 
       const amount = Number(args[0]);
 
       if (!Number.isInteger(amount) || amount < 1 || amount > 100) {
-        return fail(message, 'Indica una cantidad del 1 al 100.');
+        return fail(message, 'Indica una cantidad entre 1 y 100.');
       }
 
       const deleted = await message.channel.bulkDelete(amount, true);
 
-      return respond(message, makeEmbed(
-        '🧹 MENSAJES ELIMINADOS',
-        `Se eliminaron **${deleted.size} mensajes**.`
-      ));
+      const confirmation = await message.channel.send({
+        embeds: [makeEmbed(
+          '🧹 MENSAJES ELIMINADOS',
+          `Se eliminaron **${deleted.size} mensajes**.`
+        )]
+      });
+
+      setTimeout(() => confirmation.delete().catch(() => {}), 5000);
+      return;
     }
 
+    // ==========================================
+    // LOCK
+    // ==========================================
+
     if (command === 'lock') {
-      if (!checkModeration(message, 'ManageChannels')) return;
+      if (!checkModeration(message, PermissionsBitField.Flags.ManageChannels)) return;
 
       await message.channel.permissionOverwrites.edit(
         message.guild.roles.everyone,
@@ -399,12 +438,16 @@ client.on('messageCreate', async message => {
 
       return respond(message, makeEmbed(
         '🔒 CANAL BLOQUEADO',
-        'El canal ha sido bloqueado correctamente.'
+        'El canal ha sido bloqueado.'
       ));
     }
 
+    // ==========================================
+    // UNLOCK
+    // ==========================================
+
     if (command === 'unlock') {
-      if (!checkModeration(message, 'ManageChannels')) return;
+      if (!checkModeration(message, PermissionsBitField.Flags.ManageChannels)) return;
 
       await message.channel.permissionOverwrites.edit(
         message.guild.roles.everyone,
@@ -413,12 +456,16 @@ client.on('messageCreate', async message => {
 
       return respond(message, makeEmbed(
         '🔓 CANAL DESBLOQUEADO',
-        'El canal vuelve a estar disponible.'
+        'El canal ha sido desbloqueado.'
       ));
     }
 
+    // ==========================================
+    // SLOWMODE
+    // ==========================================
+
     if (command === 'slowmode') {
-      if (!checkModeration(message, 'ManageChannels')) return;
+      if (!checkModeration(message, PermissionsBitField.Flags.ManageChannels)) return;
 
       const seconds = Number(args[0]);
 
@@ -430,12 +477,14 @@ client.on('messageCreate', async message => {
 
       return respond(message, makeEmbed(
         '⏱️ MODO LENTO ACTUALIZADO',
-        `Tiempo establecido: **${seconds} segundos**.`
+        `Tiempo: **${seconds} segundos**.`
       ));
-    }
+    }    // ==========================================
+    // GESTIÓN DE ROLES
+    // ==========================================
 
     if (command === 'roleadd' || command === 'roleremove') {
-      if (!checkModeration(message, 'ManageRoles')) return;
+      if (!checkModeration(message, PermissionsBitField.Flags.ManageRoles)) return;
 
       const member = message.mentions.members.first();
       const role = message.mentions.roles.first();
@@ -445,7 +494,7 @@ client.on('messageCreate', async message => {
       }
 
       if (!role.editable) {
-        return fail(message, 'No puedo administrar ese rol. Revisa la jerarquía.');
+        return fail(message, 'No puedo administrar ese rol por la jerarquía.');
       }
 
       if (command === 'roleadd') {
@@ -460,54 +509,78 @@ client.on('messageCreate', async message => {
       ));
     }
 
-    // ==============================
-    // INFORMACIÓN
-    // ==============================
+    // ==========================================
+    // INFORMACIÓN DE USUARIO
+    // ==========================================
 
     if (command === 'userinfo') {
       const member = message.mentions.members.first() || message.member;
 
       const embed = makeEmbed(
         '👤 INFORMACIÓN DEL USUARIO',
-        `**Usuario:** ${member.user.tag}\n**ID:** ${member.id}\n**Cuenta creada:** <t:${Math.floor(member.user.createdTimestamp / 1000)}:D>\n**Entró al servidor:** ${member.joinedTimestamp ? `<t:${Math.floor(member.joinedTimestamp / 1000)}:D>` : 'Desconocido'}\n**Apodo:** ${member.nickname || 'Ninguno'}`
+        `**Usuario:** ${member.user.tag}\n` +
+        `**ID:** ${member.id}\n` +
+        `**Cuenta creada:** <t:${Math.floor(member.user.createdTimestamp / 1000)}:D>\n` +
+        `**Entró al servidor:** ${member.joinedTimestamp ? `<t:${Math.floor(member.joinedTimestamp / 1000)}:D>` : 'Desconocido'}\n` +
+        `**Apodo:** ${member.nickname || 'Ninguno'}`
       ).setThumbnail(member.user.displayAvatarURL());
 
       return respond(message, embed);
     }
+
+    // ==========================================
+    // INFORMACIÓN DEL SERVIDOR
+    // ==========================================
 
     if (command === 'serverinfo') {
       const guild = message.guild;
 
       const embed = makeEmbed(
         '🏰 INFORMACIÓN DEL SERVIDOR',
-        `**Nombre:** ${guild.name}\n**ID:** ${guild.id}\n**Miembros:** ${guild.memberCount}\n**Canales:** ${guild.channels.cache.size}\n**Roles:** ${guild.roles.cache.size}\n**Creado:** <t:${Math.floor(guild.createdTimestamp / 1000)}:D>`
+        `**Nombre:** ${guild.name}\n` +
+        `**ID:** ${guild.id}\n` +
+        `**Miembros:** ${guild.memberCount}\n` +
+        `**Canales:** ${guild.channels.cache.size}\n` +
+        `**Roles:** ${guild.roles.cache.size}\n` +
+        `**Creado:** <t:${Math.floor(guild.createdTimestamp / 1000)}:D>`
       );
 
-      if (guild.iconURL()) embed.setThumbnail(guild.iconURL());
+      if (guild.iconURL()) {
+        embed.setThumbnail(guild.iconURL());
+      }
 
       return respond(message, embed);
     }
+
+    // ==========================================
+    // AVATAR
+    // ==========================================
 
     if (command === 'avatar') {
       const user = message.mentions.users.first() || message.author;
 
+      const avatar = user.displayAvatarURL({
+        size: 1024,
+        extension: 'png'
+      });
+
       const embed = makeEmbed(
         '🖼️ AVATAR',
-        `[Abrir imagen](${user.displayAvatarURL({ size: 1024 })})`
-      ).setImage(user.displayAvatarURL({ size: 1024 }));
+        `[Abrir imagen](${avatar})`
+      ).setImage(avatar);
 
       return respond(message, embed);
     }
 
-    // ==============================
-    // DIVERSIÓN
-    // ==============================
+    // ==========================================
+    // ENCUESTAS
+    // ==========================================
 
     if (command === 'poll') {
       const question = args.join(' ');
 
       if (!question) {
-        return fail(message, 'Escribe una pregunta. Ejemplo: `-poll ¿Les gusta el servidor?`');
+        return fail(message, 'Escribe una pregunta para la encuesta.');
       }
 
       const poll = await message.channel.send({
@@ -522,6 +595,10 @@ client.on('messageCreate', async message => {
       return;
     }
 
+    // ==========================================
+    // BOLA MÁGICA
+    // ==========================================
+
     if (command === '8ball') {
       if (!args.length) return fail(message, 'Haz una pregunta.');
 
@@ -535,11 +612,17 @@ client.on('messageCreate', async message => {
         'Todo apunta a que sí.'
       ];
 
+      const answer = answers[Math.floor(Math.random() * answers.length)];
+
       return respond(message, makeEmbed(
         '🎱 BOLA MÁGICA',
-        `Pregunta: **${args.join(' ')}**\n\nRespuesta: **${answers[Math.floor(Math.random() * answers.length)]}**`
+        `**Pregunta:** ${args.join(' ')}\n\n**Respuesta:** ${answer}`
       ));
     }
+
+    // ==========================================
+    // DADO
+    // ==========================================
 
     if (command === 'dado') {
       const number = Math.floor(Math.random() * 6) + 1;
@@ -550,17 +633,27 @@ client.on('messageCreate', async message => {
       ));
     }
 
+    // ==========================================
+    // MONEDA
+    // ==========================================
+
     if (command === 'coinflip') {
-      const result = Math.random() < 0.5 ? '🪙 Cara' : '🪙 Cruz';
+      const result = Math.random() < 0.5 ? 'Cara' : 'Cruz';
 
       return respond(message, makeEmbed(
         '🪙 LANZAMIENTO DE MONEDA',
-        `Resultado: **${result}**`
+        `Resultado: **${result}**.`
       ));
     }
 
+    // ==========================================
+    // SORTEO
+    // ==========================================
+
     if (command === 'sorteo') {
-      const participants = message.mentions.users;
+      const participants = message.mentions.users.filter(
+        user => !user.bot
+      );
 
       if (participants.size < 2) {
         return fail(message, 'Menciona al menos a dos participantes.');
@@ -574,19 +667,82 @@ client.on('messageCreate', async message => {
       ));
     }
 
+    // ==========================================
+    // KISS
+    // ==========================================
+
+    if (command === 'kiss') {
+      let target = message.mentions.members.first();
+
+      if (!target && message.reference) {
+        const replied = await message.channel.messages.fetch(
+          message.reference.messageId
+        ).catch(() => null);
+
+        if (replied) {
+          target = await message.guild.members.fetch(
+            replied.author.id
+          ).catch(() => null);
+        }
+      }
+
+      if (!target) {
+        return fail(message, 'Menciona a alguien o responde a su mensaje.');
+      }
+
+      if (target.id === message.author.id) {
+        return fail(message, 'No puedes usar este comando contigo mismo.');
+      }
+
+      if (target.user.bot) {
+        return fail(message, 'No puedes usar este comando con un bot.');
+      }
+
+      const pairKey = [
+        message.guild.id,
+        message.author.id,
+        target.id
+      ].sort().join('-');
+
+      kissCounts[pairKey] = (kissCounts[pairKey] || 0) + 1;
+
+      saveJSON(kissesPath, kissCounts);
+
+      return message.reply({
+        content:
+          `**${message.author} ha besado a ${target}.**\n\n` +
+          `Llevan **${kissCounts[pairKey]} ${kissCounts[pairKey] === 1 ? 'beso' : 'besos'}**.`,
+        embeds: [
+          {
+            image: {
+              url: 'https://media1.tenor.com/m/WpPXivxLqC8AAAAd/anime-kiss.gif'
+            }
+          }
+        ]
+      });
+    }
+
   } catch (error) {
-    console.error('Error en comando:', error);
+    console.error('Error ejecutando comando:', error);
 
     return message.reply({
       embeds: [
         makeEmbed(
           '❌ ERROR',
-          'Ocurrió un problema al ejecutar el comando. Revisa los permisos y la configuración.'
-        )
+          'No se pudo ejecutar el comando. Revisa los permisos del bot.'
+        ).setColor(0xED4245)
       ]
     }).catch(() => {});
   }
 });
 
-client.login(process.env.DISCORD_TOKEN);
-  
+// ==========================================
+// INICIO DEL BOT
+// ==========================================
+
+if (!TOKEN) {
+  console.error('Falta configurar DISCORD_TOKEN en FadeHost.');
+  process.exit(1);
+}
+
+client.login(TOKEN);
