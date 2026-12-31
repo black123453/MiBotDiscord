@@ -1202,111 +1202,120 @@ async function commandInteractionStats(message) {
 
 // ==========================================
 // FIN PARTE 3
-// ==========================================
+// ===============================
 // ==========================================
 // BIUTER JR 1.5
-// PARTE 4/6 - SISTEMA DE GIF
+// PARTE 4/6 - SISTEMA DE GIFS
 // ==========================================
 
-const GIPHY_API_KEY = process.env.GIPHY_API_KEY;
+const GIPHY_API_KEY = process.env.GIPHY_API_KEY || '';
 
 const gifSearches = {
+  kiss: ['anime kiss gif', 'cute kiss anime'],
+  abrazo: ['anime hug gif', 'cute anime hug'],
+  slap: ['anime slap gif', 'funny anime slap'],
+  highfive: ['anime high five gif', 'anime highfive'],
+  pat: ['anime headpat gif', 'cute anime pat']
+};
+
+// GIFS DE RESPALDO
+const fallbackGifs = {
   kiss: [
-    'anime kiss',
-    'cute kiss anime',
-    'romantic anime kiss'
+    'https://media.tenor.com/4Jv7Q3xX0gAAAAAC/anime-kiss.gif',
+    'https://media.tenor.com/2roX3uxz_68AAAAC/anime-kiss.gif'
   ],
   abrazo: [
-    'anime hug',
-    'cute anime hug',
-    'anime friends hug'
+    'https://media.tenor.com/6Z8k4b0AAAAAAAAC/anime-hug.gif',
+    'https://media.tenor.com/3Q5J8b0AAAAAAAAC/anime-hug.gif'
   ],
   slap: [
-    'anime slap',
-    'funny anime slap',
-    'cartoon slap'
+    'https://media.tenor.com/8X9q0b0AAAAAAAAC/anime-slap.gif'
   ],
   highfive: [
-    'anime high five',
-    'friends high five anime',
-    'anime celebration'
+    'https://media.tenor.com/5Y8b0b0AAAAAAAAC/anime-high-five.gif'
   ],
   pat: [
-    'anime headpat',
-    'cute anime head pat',
-    'anime pat head'
+    'https://media.tenor.com/7X8b0b0AAAAAAAAC/anime-headpat.gif'
   ]
 };
 
 const lastGifByType = {};
 
 async function getRandomGif(type) {
-  if (!GIPHY_API_KEY) {
-    console.error('Falta configurar GIPHY_API_KEY.');
-    return null;
-  }
-
-  const searches = gifSearches[type];
-
-  if (!searches) return null;
-
   try {
-    const search = searches[
-      Math.floor(Math.random() * searches.length)
-    ];
+    const searches = gifSearches[type];
 
-    const url = new URL(
-      'https://api.giphy.com/v1/gifs/search'
-    );
-
-    url.searchParams.set('api_key', GIPHY_API_KEY);
-    url.searchParams.set('q', search);
-    url.searchParams.set('limit', '50');
-    url.searchParams.set('rating', 'pg');
-    url.searchParams.set('lang', 'en');
-
-    const response = await fetch(url);
-
-    if (!response.ok) {
-      throw new Error(`GIPHY respondió ${response.status}`);
+    if (!searches) {
+      console.error('Tipo de GIF desconocido:', type);
+      return null;
     }
 
-    const result = await response.json();
-
-    const gifs = (result.data || [])
-      .map(gif => gif.images?.original?.url)
-      .filter(Boolean);
-
-    if (!gifs.length) return null;
-
-    let availableGifs = gifs;
-
-    if (
-      gifs.length > 1 &&
-      lastGifByType[type]
-    ) {
-      availableGifs = gifs.filter(
-        gif => gif !== lastGifByType[type]
-      );
-    }
-
-    const selected =
-      availableGifs[
-        Math.floor(Math.random() * availableGifs.length)
+    // BUSCAR EN GIPHY
+    if (GIPHY_API_KEY && typeof fetch === 'function') {
+      const query = searches[
+        Math.floor(Math.random() * searches.length)
       ];
 
-    lastGifByType[type] = selected;
+      const url = new URL(
+        'https://api.giphy.com/v1/gifs/search'
+      );
 
-    return selected;
+      url.searchParams.set('api_key', GIPHY_API_KEY);
+      url.searchParams.set('q', query);
+      url.searchParams.set('limit', '50');
+      url.searchParams.set('rating', 'pg');
+      url.searchParams.set('lang', 'en');
+
+      const response = await fetch(url.toString());
+
+      if (response.ok) {
+        const result = await response.json();
+
+        const gifs = (result.data || [])
+          .map(gif => gif.images?.original?.url)
+          .filter(Boolean);
+
+        if (gifs.length > 0) {
+          let available = gifs.filter(
+            gif => gif !== lastGifByType[type]
+          );
+
+          if (available.length === 0) {
+            available = gifs;
+          }
+
+          const selected =
+            available[Math.floor(Math.random() * available.length)];
+
+          lastGifByType[type] = selected;
+          return selected;
+        }
+      }
+    }
   } catch (error) {
-    console.error('Error obteniendo GIF:', error);
-    return null;
+    console.error('Error obteniendo GIF de GIPHY:', error);
   }
-}
 
-// ==========================================
-// FIN PARTE 4
-// ==========================================
+  // USAR RESPALDO SI GIPHY FALLA
+  const backups = fallbackGifs[type] || [];
+
+  if (backups.length > 0) {
+    const available = backups.filter(
+      gif => gif !== lastGifByType[type]
+    );
+
+    const selectedList =
+      available.length > 0 ? available : backups;
+
+    const selected =
+      selectedList[Math.floor(Math.random() * selectedList.length)];
+
+    lastGifByType[type] = selected;
+    return selected;
+  }
+
+  return null;
+}
 // ==========================================
 // BIUTER JR 1.5
 // PARTE 5/6 - COMANDOS CON PREFIJO
